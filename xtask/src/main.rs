@@ -132,13 +132,29 @@ fn run() -> Result<(), String> {
             .current_dir(&root),
     )?;
 
-    // 2. Build EFB TypeScript app.
-    println!("==> Building EFB app...");
+    // 2. Normalize WASM bytecode via Binaryen so `call_indirect` reserved bytes
+    //    are encoded as single 0x00 bytes (fixing MSFS inNative ERR_INVALID_RESERVED_VALUE).
+    println!("==> Normalizing mpauseattod.wasm for MSFS 2024 inNative...");
     let efb_dir = root.join("efb");
+    let normalized_wasm = root
+        .join("target")
+        .join("wasm32-wasip1")
+        .join("release")
+        .join("mpauseattod.normalized.wasm");
+    run_cmd(
+        Command::new("node")
+            .arg(efb_dir.join("normalize-wasm.mjs"))
+            .arg(&linked_wasm)
+            .arg(&normalized_wasm)
+            .current_dir(&efb_dir),
+    )?;
+
+    // 3. Build EFB TypeScript app.
+    println!("==> Building EFB app...");
     let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
     run_cmd(Command::new(npm).args(["run", "build"]).current_dir(&efb_dir))?;
 
-    // 3. Assemble Community package in dist/voyagersim-efb-pauseattod.
+    // 4. Assemble Community package in dist/voyagersim-efb-pauseattod.
     let pkg_dir = root.join("dist").join(PACKAGE_NAME);
     if pkg_dir.exists() {
         fs::remove_dir_all(&pkg_dir).map_err(|e| format!("clean {}: {e}", pkg_dir.display()))?;
@@ -148,8 +164,8 @@ fn run() -> Result<(), String> {
     fs::create_dir_all(&modules_dir).map_err(|e| format!("mkdir modules: {e}"))?;
 
     let wasm_dst = modules_dir.join("mpauseattod.wasm");
-    let wasm_raw = fs::read(&linked_wasm)
-        .map_err(|e| format!("read {}: {e}", linked_wasm.display()))?;
+    let wasm_raw = fs::read(&normalized_wasm)
+        .map_err(|e| format!("read {}: {e}", normalized_wasm.display()))?;
     let wasm_clean = strip_wasm_custom_sections(&wasm_raw)?;
     fs::write(&wasm_dst, wasm_clean)
         .map_err(|e| format!("write {}: {e}", wasm_dst.display()))?;
@@ -239,8 +255,30 @@ fn strip_wasm_custom_sections(bytes: &[u8]) -> Result<Vec<u8>, String> {
             .checked_add(sec_size)
             .filter(|&e| e <= bytes.len())
             .ok_or("wasm section extends past EOF")?;
-        if sec_id != 0 {
+        if sec_id == 12 {
+            // Skip DataCount section (not emitted by MSFS SDK and unnecessary without memory.init).
+        } else if sec_id != 0 {
             out.extend_from_slice(&bytes[sec_start..sec_end]);
+        } else {
+            // Keep MSFS 2024 runtime custom sections (`GuardPages`, `StackSizesSection`)
+            // while stripping `target_features`, `producers`, `name`, etc.
+            let mut npos = pos;
+            let mut name_len: usize = 0;
+            let mut nshift: u32 = 0;
+            while npos < sec_end {
+                let b = bytes[npos];
+                npos += 1;
+                name_len |= ((b & 0x7f) as usize) << nshift;
+                if (b & 0x80) == 0 {
+                    break;
+                }
+                nshift += 7;
+            }
+            if let Some(name) = bytes.get(npos..npos.saturating_add(name_len)) {
+                if name == b"GuardPages" || name == b"StackSizesSection" {
+                    out.extend_from_slice(&bytes[sec_start..sec_end]);
+                }
+            }
         }
         pos = sec_end;
     }
