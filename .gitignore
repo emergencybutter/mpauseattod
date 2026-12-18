@@ -1,0 +1,9 @@
+/target
+/dist
+/Packages
+/_PackageInt
+/PackagesMetadata
+/efb/node_modules
+/efb/dist
+/efb/vendor
+*.user

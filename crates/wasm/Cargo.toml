@@ -1,0 +1,12 @@
+[package]
+name = "mpauseattod-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+mpauseattod-core = { path = "../core" }
+serde_json = "1"
